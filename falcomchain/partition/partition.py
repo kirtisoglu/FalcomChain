@@ -1,5 +1,6 @@
 import math
 from collections import namedtuple
+from numbers import Integral as _Integral  # underscore: the package star-imports this module
 from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
 
 import networkx as nx
@@ -11,6 +12,39 @@ from falcomchain.tree.tree import Flip, capacitated_recursive_tree
 from .assignment import Assignment, get_assignment
 from .flows import Flow, neighbor_flips
 from .subgraphs import SubgraphView
+
+
+# A ratio this close to an integer, relative to its size, is taken as that integer by ``unit_count``.
+_UNIT_COUNT_RTOL = 1e-9
+
+
+def unit_count(total_demand: float, demand_target: float) -> int:
+    """Number of capacity units for ``total_demand`` at ``demand_target`` per unit, ``ceil(d / w)``.
+
+    With integer arguments the ceiling is exact. With a float argument it is
+    taken with a relative tolerance of ``1e-9``, so that a ratio which is an
+    integer up to floating-point rounding is not pushed to the next integer.
+    A caller that wants exactly ``k`` units passes ``demand_target = d / k``,
+    and ``d / (d / k)`` can come out a few units in the last place above
+    ``k``: ``d = 1_000_056`` and ``k = 201`` give ``201.00000000000003``, for
+    which ``math.ceil`` returns ``202``. About one pair ``(d, k)`` in twenty
+    behaves this way. The tolerance also absorbs the difference between two
+    orders of summing the same float demands.
+
+    A ratio that is not within the tolerance of an integer is rounded up as
+    usual, and any positive demand gets at least one unit.
+
+    :param total_demand: Total demand ``d`` to be served.
+    :param demand_target: Nominal demand of one capacity unit, ``w``.
+    :returns: The number of capacity units.
+    """
+    if isinstance(total_demand, _Integral) and isinstance(demand_target, _Integral):
+        return -(-int(total_demand) // int(demand_target))
+    ratio = total_demand / demand_target
+    nearest = round(ratio)
+    if nearest >= 1 and abs(ratio - nearest) <= _UNIT_COUNT_RTOL * abs(ratio):
+        return int(nearest)
+    return math.ceil(ratio)
 
 
 def _init_unit_phi_psi(phi, gamma, r):
@@ -161,8 +195,16 @@ class Partition:
 
         :param graph: The graph to create the Partition from.
         :type graph: :class:`~falcomchain.graph.Graph`
-        :param teams: The total of number of doctor-nurse teams to hire at centers
-        :type teams: int
+        :param demand_target: Nominal demand of one capacity unit, ``w``. Unless
+            ``total_teams`` is given, the plan has ``ceil(d / w)`` units, with
+            ``d`` the total demand of the graph; the ceiling is taken by
+            :func:`unit_count`, which does not round up on floating-point
+            noise, so ``demand_target = d / k`` yields exactly ``k`` units.
+        :param total_teams: Total number of capacity units of the plan. When
+            given it replaces the count derived from ``demand_target``, for a
+            global start as well as for a start within ``super_assignment``
+            zones (where the units are apportioned across the zones).
+        :type total_teams: Optional[int]
         :param capacity_level: The maximum number of doctor nurse teams at a facility
         :type capacity_level: int
         :param epsilon: The maximum relative population deviation from the ideal
@@ -217,6 +259,7 @@ class Partition:
             enforce_global_balance=enforce_global_balance,
             psi_fn=psi_fn, super_psi_fn=super_psi_fn,
             max_attempts=max_attempts, count_candidates=count_candidates,
+            total_teams=total_teams,
         )
         if init_super_partition:
             partition._init_super_partition_recursive(
@@ -290,9 +333,21 @@ class Partition:
         super_psi_fn: Optional[Callable] = None,
         max_attempts: int = 5000,
         count_candidates: bool = True,
+        total_teams: Optional[int] = None,
     ) -> "Partition":
+        """Partition the whole graph by one recursion.
+
+        The plan has ``total_teams`` capacity units when that is given and
+        :func:`unit_count` ``(d, demand_target)`` units otherwise. Either way
+        the districts are cut against ``demand_target``.
+        """
         total_pop = sum(graph.nodes[n]["demand"] for n in graph)
-        n_teams = math.ceil(total_pop / demand_target)
+        if total_teams is None:
+            n_teams = unit_count(total_pop, demand_target)
+        else:
+            n_teams = int(total_teams)
+            if n_teams < 1:
+                raise ValueError(f"total_teams must be at least 1, got {total_teams!r}.")
 
         flip = capacitated_recursive_tree(
             graph=graph,
@@ -337,8 +392,9 @@ class Partition:
         (every zone keeps at least one unit), so that the initial state
         satisfies the paper's coverage rule, sum of capacities equal to
         ``ceil(d / w)``. When it is ``None`` each zone receives
-        ``ceil(zone_demand / demand_target)`` units, a total that can exceed
-        ``ceil(d / w)`` by up to the number of zones minus one.
+        ``ceil(zone_demand / demand_target)`` units (:func:`unit_count`, which
+        does not round a ratio up on floating-point noise), a total that can
+        exceed ``ceil(d / w)`` by up to the number of zones minus one.
 
         With ``local_target=True`` (default) each zone is cut against its own
         per-team target ``zone_demand / zone_teams`` (paper, Remark A.5), so
@@ -372,7 +428,7 @@ class Partition:
         zone_pops = {z: sum(graph.nodes[n]["demand"] for n in nodes)
                      for z, nodes in zones.items()}
         if total_teams is None:
-            alloc = {z: math.ceil(zone_pops[z] / demand_target) for z in zones}
+            alloc = {z: unit_count(zone_pops[z], demand_target) for z in zones}
         else:
             shares = {z: zone_pops[z] / demand_target for z in zones}
             alloc = {z: max(1, math.floor(shares[z])) for z in zones}

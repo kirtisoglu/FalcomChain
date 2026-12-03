@@ -107,6 +107,20 @@ adheres to [Semantic Versioning](https://semver.org/).
   is below what one district of minimum capacity needs within tolerance.
 - Test suite repaired (253 passing); CI now runs the whole suite. Two
   scaffold test files that never parsed were removed.
+- **Unit count of an initial plan.** `Partition.from_random_assignment` took
+  the number of capacity units as `math.ceil(d / demand_target)`. A caller
+  that wants exactly `k` units passes `demand_target = d / k`, and in floating
+  point `d / (d / k)` is sometimes a few units in the last place above `k`
+  (`d = 1_000_056`, `k = 201` gives `201.00000000000003`), so the plan was
+  built with `k + 1` units, or could not be built at all because `k + 1`
+  districts do not fit a target meant for `k`. About one pair `(d, k)` in
+  twenty is affected. The count is now taken by `unit_count`, exact for
+  integer arguments and with a relative tolerance of `1e-9` for floats; the
+  per-zone allocation of a zone-wise start without `total_teams` uses the
+  same function. `total_teams` is now also honoured by the global start,
+  which used to ignore it. Plans built from an integer target, or from a
+  ratio that is not within rounding of an integer, are unchanged
+  (`tests/test_unit_count.py`).
 
 ## [0.1.0] — TBD
 
